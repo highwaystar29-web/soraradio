@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>配信する | そらラジオ</title>
+<style>
+:root{--blue:#0085ff;--sky:#e8f4ff;--ink:#0b2545}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;color:var(--ink);background:linear-gradient(#bfe0ff,var(--sky) 45%,#fff);min-height:100vh}
+main{max-width:460px;margin:0 auto;padding:16px}
+h1{color:var(--blue);text-align:center;margin:18px 0}
+.note{background:#fff;border:2px solid var(--blue);border-radius:12px;padding:10px 12px;font-size:14px;font-weight:bold}
+.card{background:#fff;border-radius:18px;padding:18px;margin-top:16px;box-shadow:0 6px 20px #0085ff26}
+a.btn{display:block;text-align:center;text-decoration:none;background:var(--blue);color:#fff;border-radius:999px;padding:15px;font-weight:bold;margin-top:12px}
+a.sub{background:#fff;color:var(--blue);border:2px solid var(--blue)}
+small{color:#4a6585}
+button,input{font:inherit;width:100%;border-radius:999px;padding:14px;margin-top:10px}
+input{border:2px solid #bfdcff;text-align:center}
+button{border:2px solid var(--blue);background:var(--blue);color:#fff;font-weight:bold;cursor:pointer}
+button.sub{background:#fff;color:var(--blue)}
+button.on{background:var(--blue);color:#fff}
+button:disabled{opacity:.45}
+.row{display:flex;gap:8px}
+#status{text-align:center;font-weight:bold;min-height:1.5em}
+input[type=range]{padding:0;border:0}
+</style>
+</head>
+<body>
+<main>
+<p class="note">⚠️ この配信ツールは、配信者の端末や回線のスペックに依存します。</p>
+<h1>☁️ 配信する</h1>
+<div class="card">
+<input id="room" placeholder="合言葉を決める" maxlength="20">
+<button id="start">🎙 配信を始める</button>
+<p id="status">まだ配信していません</p>
+<div class="row"><button class="sub bgm on" data-b="">BGMなし</button><button class="sub bgm" data-b="bright">明るい</button><button class="sub bgm" data-b="slow">スロー</button></div>
+<p><small>BGMの音量</small><input type="range" id="vol" min="0" max="100" value="30"></p>
+<button class="sub" id="mute" disabled>マイクを切る</button>
+<button class="sub" id="copy" disabled>聴く人用のURLをコピー</button>
+<button class="sub" id="stop" disabled>配信を終わる</button>
+<p><small>配信中はこの画面を開いたままにしてください。BGMが二重に聞こえないように、イヤホンを使ってください。聴けるのは10人までです。</small></p>
+</div>
+<p style="text-align:center"><a href="index.html">入口へ戻る</a></p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const say=t=>$('status').textContent=t;
+const roomId=w=>'sorajio-'+Array.from(new TextEncoder().encode(w)).map(b=>b.toString(16).padStart(2,'0')).join('');
+
+const MAX=10, calls=new Map();
+let ac,mic,out,gain,peer,timer,step=0,bgm='';
+// BGMはその場で合成（曲ファイル不要）
+const SONGS={
+ bright:{ms:220,type:'triangle',len:.25,chords:[[60,64,67,72],[65,69,72,77],[67,71,74,79],[60,64,67,72]]},
+ slow:{ms:600,type:'sine',len:1.6,chords:[[57,60,64,69],[53,57,60,65],[48,52,55,60],[55,59,62,67]]}};
+function note(m,type,len){
+  const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime;
+  o.type=type;o.frequency.value=440*2**((m-69)/12);
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.25,t+.02);g.gain.exponentialRampToValueAtTime(.001,t+len);
+  o.connect(g).connect(gain);o.start(t);o.stop(t+len);
+}
+function play(){
+  clearInterval(timer);step=0;
+  const s=SONGS[bgm]; if(!s||!ac)return;
+  timer=setInterval(()=>{const c=s.chords[Math.floor(step/8)%4];note(c[[0,1,2,3,2,1,2,1][step%8]],s.type,s.len);step++},s.ms);
+}
+document.querySelectorAll('.bgm').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.bgm').forEach(x=>x.classList.toggle('on',x===b));bgm=b.dataset.b;play();
+});
+const level=()=>$('vol').value/100*.8;
+$('vol').oninput=()=>gain&&(gain.gain.value=level());
+const count=()=>say('🔴 配信中　聴いている人：'+calls.size+'人');
+function end(msg){
+  clearInterval(timer);peer&&peer.destroy();mic&&mic.getTracks().forEach(t=>t.stop());ac&&ac.close();
+  peer=mic=ac=gain=null;calls.clear();say(msg);
+  $('start').disabled=$('room').disabled=false;
+  ['mute','copy','stop'].forEach(i=>$(i).disabled=true);$('mute').textContent='マイクを切る';
+}
+$('start').onclick=async()=>{
+  const word=$('room').value.trim(); if(!word)return say('合言葉を入れてください');
+  $('start').disabled=$('room').disabled=true;say('準備中…');
+  try{
+    ac=new AudioContext();
+    mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+  }catch(e){return end('マイクが使えません。許可と、https のURLかを確認してください')}
+  out=ac.createMediaStreamDestination();
+  gain=ac.createGain();gain.gain.value=level();gain.connect(out);gain.connect(ac.destination);
+  ac.createMediaStreamSource(mic).connect(out);
+  peer=new Peer(roomId(word));
+  peer.on('open',()=>{count();play();['mute','copy','stop'].forEach(i=>$(i).disabled=false)});
+  peer.on('connection',c=>{
+    c.on('open',()=>{
+      if(calls.size>=MAX){c.send('full');return}
+      const call=peer.call(c.peer,out.stream);calls.set(c.peer,call);count();
+    });
+    const bye=()=>{const call=calls.get(c.peer);if(call){call.close();calls.delete(c.peer);count()}};
+    c.on('close',bye);c.on('error',bye);
+  });
+  peer.on('disconnected',()=>peer&&!peer.destroyed&&peer.reconnect());
+  peer.on('error',e=>{
+    if(e.type==='unavailable-id')end('その合言葉は使用中です。別の言葉にしてください');
+    else if(!peer.open)end('接続できませんでした（'+e.type+'）');
+  });
+};
+$('mute').onclick=()=>{const t=mic.getAudioTracks()[0];t.enabled=!t.enabled;$('mute').textContent=t.enabled?'マイクを切る':'マイクを入れる（今は切れています）'};
+$('copy').onclick=async()=>{
+  const u=new URL('listen.html',location.href);u.hash=encodeURIComponent($('room').value.trim());
+  try{await navigator.clipboard.writeText(u.href);$('copy').textContent='コピーしました'}catch(e){prompt('このURLをコピー',u.href)}
+};
+$('stop').onclick=()=>end('配信を終わりました');
+addEventListener('pagehide',()=>peer&&peer.destroy());
+
+</script>
+</body>
+</html>
